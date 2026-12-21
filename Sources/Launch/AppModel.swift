@@ -3,12 +3,13 @@ import Combine
 import Foundation
 
 struct ApplicationItem: Identifiable {
-    let id: String
     let url: URL
     let name: String
     let bundleIdentifier: String?
     let icon: NSImage
     let addedAt: Date
+
+    var id: String { url.path }
 
     var isSystemApp: Bool {
         let path = url.resolvingSymlinksInPath().standardizedFileURL.path
@@ -156,18 +157,6 @@ final class AppModel: ObservableObject {
     }
 
     func launch(_ app: ApplicationItem) {
-        if let running = runningApplication(for: app) {
-            if running.activate(options: [.activateAllWindows]) {
-                onDismiss?()
-            } else {
-                showError(
-                    title: "无法打开 \(app.name)",
-                    message: "未能激活正在运行的应用，请稍后重试。"
-                )
-            }
-            return
-        }
-
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         NSWorkspace.shared.openApplication(
@@ -182,6 +171,7 @@ final class AppModel: ObservableObject {
                         message: error.localizedDescription
                     )
                 } else {
+                    self.cacheRunningApp(app)
                     self.onDismiss?()
                 }
             }
@@ -213,10 +203,7 @@ final class AppModel: ObservableObject {
             return
         }
 
-        if let bundleIdentifier = app.bundleIdentifier {
-            runningBundleIdentifiers.remove(bundleIdentifier)
-            objectWillChange.send()
-        }
+        removeRunningApp(app)
     }
 
     func revealInFinder(_ app: ApplicationItem) {
@@ -224,6 +211,8 @@ final class AppModel: ObservableObject {
     }
 
     func uninstall(_ app: ApplicationItem) {
+        guard !rejectRunningUninstall(app) else { return }
+
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "卸载 \(app.name)？"
@@ -233,6 +222,7 @@ final class AppModel: ObservableObject {
         alert.addButton(withTitle: "取消")
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard !rejectRunningUninstall(app) else { return }
 
         NSWorkspace.shared.recycle([app.url]) { [weak self] recycledURLs, error in
             DispatchQueue.main.async {
@@ -295,6 +285,34 @@ final class AppModel: ObservableObject {
         return runningApps.count == 1 ? runningApps.first : nil
     }
 
+    private func rejectRunningUninstall(_ app: ApplicationItem) -> Bool {
+        guard let bundleIdentifier = app.bundleIdentifier,
+              NSWorkspace.shared.runningApplications.contains(where: {
+                  $0.bundleIdentifier == bundleIdentifier
+              }) else {
+            return false
+        }
+
+        cacheRunningApp(app)
+        showError(
+            title: "无法卸载 \(app.name)",
+            message: "请先退出应用，再尝试卸载。"
+        )
+        return true
+    }
+
+    private func cacheRunningApp(_ app: ApplicationItem) {
+        guard let bundleIdentifier = app.bundleIdentifier else { return }
+        guard runningBundleIdentifiers.insert(bundleIdentifier).inserted else { return }
+        objectWillChange.send()
+    }
+
+    private func removeRunningApp(_ app: ApplicationItem) {
+        guard let bundleIdentifier = app.bundleIdentifier else { return }
+        guard runningBundleIdentifiers.remove(bundleIdentifier) != nil else { return }
+        objectWillChange.send()
+    }
+
     private func showError(title: String, message: String) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -346,7 +364,6 @@ enum AppCatalog {
         return entries.enumerated().compactMap { index, entry in
             guard let icon = icons[index] else { return nil }
             return ApplicationItem(
-                id: entry.url.path,
                 url: entry.url,
                 name: entry.name,
                 bundleIdentifier: entry.bundleIdentifier,

@@ -276,6 +276,7 @@ private struct AppTile: View {
             if app.canUninstall {
                 Divider()
                 Button("卸载", role: .destructive, action: onUninstall)
+                    .disabled(isRunning)
             }
         }
         .overlay {

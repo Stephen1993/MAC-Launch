@@ -46,10 +46,13 @@ final class AppModel: ObservableObject {
     @Published var dropInsertion: DropInsertion?
 
     var onDismiss: (() -> Void)?
+    var onLaunchBegan: (() -> Void)?
     var onDockUpdateBegan: (() -> Void)?
-    var onDockUpdateEnded: (() -> Void)?
+    var onDockUpdateEnded: ((Bool) -> Void)?
 
     private var runningBundleIdentifiers: Set<String> = []
+    private(set) var isLaunching = false
+    private var interactionID = 0
     private let appOrderKey = "customAppOrder.v1"
 
     func isRunning(_ app: ApplicationItem) -> Bool {
@@ -157,6 +160,10 @@ final class AppModel: ObservableObject {
     }
 
     func launch(_ app: ApplicationItem) {
+        guard !isLaunching else { return }
+        isLaunching = true
+        let currentInteractionID = interactionID
+        onLaunchBegan?()
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         NSWorkspace.shared.openApplication(
@@ -164,27 +171,36 @@ final class AppModel: ObservableObject {
             configuration: configuration
         ) { [weak self] _, error in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.interactionID == currentInteractionID else { return }
                 if let error {
                     self.showError(
-                        title: "无法打开 \(app.name)",
-                        message: error.localizedDescription
+                        title: "启动 \(app.name) 失败",
+                        message: error.localizedDescription,
+                        buttonTitle: "确认",
+                        dismissOnInactive: false
                     )
-                } else {
-                    self.cacheRunningApp(app)
-                    self.onDismiss?()
                 }
+                guard self.interactionID == currentInteractionID else { return }
+                self.onDismiss?()
             }
         }
     }
 
+    func beginNewInteraction() {
+        interactionID += 1
+        isLaunching = false
+    }
+
     func keepInDock(_ app: ApplicationItem) {
+        let currentInteractionID = interactionID
         onDockUpdateBegan?()
         DockManager.add(app) { [weak self] success in
             guard let self else { return }
-            self.onDockUpdateEnded?()
+            let isCurrentInteraction = self.interactionID == currentInteractionID
+                && !self.isLaunching
+            self.onDockUpdateEnded?(isCurrentInteraction)
 
-            if !success {
+            if !success && isCurrentInteraction {
                 self.showError(
                     title: "无法保留 \(app.name)",
                     message: "未能修改程序坞设置，请稍后重试。"
@@ -313,15 +329,23 @@ final class AppModel: ObservableObject {
         objectWillChange.send()
     }
 
-    private func showError(title: String, message: String) {
+    private func showError(
+        title: String,
+        message: String,
+        buttonTitle: String? = nil,
+        dismissOnInactive: Bool = true
+    ) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         alert.alertStyle = .warning
+        if let buttonTitle {
+            alert.addButton(withTitle: buttonTitle)
+        }
         alert.runModal()
 
-        if !NSApp.isActive {
+        if dismissOnInactive && !NSApp.isActive {
             onDismiss?()
         }
     }

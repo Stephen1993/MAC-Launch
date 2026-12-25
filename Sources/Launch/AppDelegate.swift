@@ -19,6 +19,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ sender: NSApplication,
         hasVisibleWindows flag: Bool
     ) -> Bool {
+        if model.isLaunching, windowController?.window?.isVisible == false {
+            model.beginNewInteraction()
+            windowController?.beginNewInteraction()
+            windowController?.showWindow(nil)
+            return false
+        }
         if windowController?.window?.isVisible == true {
             sender.terminate(nil)
             return false
@@ -29,7 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     private var allowsResignTermination = false
-    private var isUpdatingDock = false
+    private var pendingDockUpdates = 0
+    private var restoreAfterDockUpdates = false
+    private var isLaunching = false
     private var resignObserver: NSObjectProtocol?
 
     init(model: AppModel) {
@@ -58,12 +66,17 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         ) { [weak self] _ in
             self?.terminateAfterResign()
         }
+        model.onLaunchBegan = { [weak self] in
+            self?.isLaunching = true
+            self?.restoreAfterDockUpdates = false
+            self?.window?.orderOut(nil)
+        }
         model.onDockUpdateBegan = { [weak self] in
-            self?.isUpdatingDock = true
+            self?.pendingDockUpdates += 1
             self?.allowsResignTermination = false
         }
-        model.onDockUpdateEnded = { [weak self] in
-            self?.finishDockUpdate()
+        model.onDockUpdateEnded = { [weak self] isCurrentInteraction in
+            self?.finishDockUpdate(isCurrentInteraction: isCurrentInteraction)
         }
     }
 
@@ -87,6 +100,11 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    func beginNewInteraction() {
+        isLaunching = false
+        restoreAfterDockUpdates = false
+    }
+
     private func positionOnActiveScreen() {
         guard let window else { return }
         let mouseLocation = NSEvent.mouseLocation
@@ -104,20 +122,32 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func terminateAfterResign() {
-        guard allowsResignTermination, !isUpdatingDock else { return }
+        guard allowsResignTermination, pendingDockUpdates == 0, !isLaunching else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.allowsResignTermination, !self.isUpdatingDock else { return }
+            guard let self, self.allowsResignTermination, self.pendingDockUpdates == 0,
+                  !self.isLaunching else { return }
             if NSApp.modalWindow != nil { return }
             NSApp.terminate(nil)
         }
     }
 
-    private func finishDockUpdate() {
+    private func finishDockUpdate(isCurrentInteraction: Bool) {
+        if isCurrentInteraction && !isLaunching {
+            restoreAfterDockUpdates = true
+        }
+        pendingDockUpdates -= 1
+        guard pendingDockUpdates == 0 else { return }
+        guard restoreAfterDockUpdates, !isLaunching else {
+            if !isLaunching {
+                enableResignTermination()
+            }
+            return
+        }
+        restoreAfterDockUpdates = false
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            guard let self else { return }
-            self.isUpdatingDock = false
+            guard let self, self.pendingDockUpdates == 0 else { return }
             self.enableResignTermination()
         }
     }
